@@ -44,7 +44,9 @@ If a task is beyond `M`, split it smaller, do the hard part yourself, or tell th
 
 | Workers `$P-w*` exist | Handoff file exists | Do |
 |---|---|---|
-| No | any | **Start** |
+| No | No | **Start** |
+| No | Yes, with the line `Workers closed by a cleanup request` | **Resume** (Resume starts the workers again) |
+| No | Yes, without that line | **Start** (an old file from an earlier session with the same pane ID) |
 | Yes | Yes | **Resume** |
 | Yes | No | **Reset** |
 
@@ -75,7 +77,27 @@ herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M"
 ## Resume (after the user ran /clear)
 
 1. Read `$H/orchestrator-$P.md` (it gives `M` and the worker list), then delete it.
-2. Tell the user in one line what you continue with, the worker model, and the previous session ID from the file.
+2. If core workers `w1`–`w3` are missing, start them again before the next brief (see "Start missing workers").
+3. Tell the user in one line what you continue with, the worker model, and the previous session ID from the file.
+
+## Start missing workers
+
+Workers can be gone (closed after a cleanup request, or by hand). Start one again only when you need it, with the same name and `M`:
+- All three core workers gone: run the Start split commands (step 2, not step 1).
+- Some gone: split the pane of a remaining worker as in "Extra workers", then `herdr agent start <same-name> --kind claude --pane <new pane> -- --model "$M"`.
+- Send its brief again if its task is not done.
+
+## Cleanup request
+
+A supervisor (any tool or a person) may ask you to close workers that have been idle for a long time, for example to free RAM.
+The supervisor talks only to you, never to your workers. When a `[cleanup]` prompt comes:
+1. Still need a worker (its context matters for a task that is not done)? Reply `CLEANUP-KEEP <reason>` and stop.
+2. Write `$H/orchestrator-$P.md` (`mkdir -p "$H"` first; also when you keep a plan file): goal, decisions, open items,
+   `Worker model: <M>`, `Previous session: <value of $CLAUDE_CODE_SESSION_ID>` and the line `Workers closed by a cleanup request`.
+3. Close only the named workers that are yours (`$P-w*`). For each: check it is `idle`/`done` (never close a working or blocked one); `herdr agent prompt <w> "/exit"`;
+   check the pane is back to a shell (`herdr pane read <pane> --source visible --lines 5`); `herdr pane close <pane>`.
+4. Reply in one line: `CLEANUP-DONE <closed names>`. If a worker did not exit, leave it open and name it after the list.
+Later, start workers again as in "Start missing workers".
 
 ## Reset
 
@@ -112,6 +134,11 @@ Answer: Yes. It stays below the 10s timeout.
 
 ## Worker context
 
+Context size is the main token cost: every request re-sends the whole context.
+
+- **`/clear` between unrelated briefs.** When a worker is `idle`/`done` and its next brief is a new, unrelated task, first `herdr agent prompt <w> "/clear"`, then send the brief. The brief file carries what the task needs. Keep the context only when the next brief continues the same task.
+- **Idle over 1 h → `/clear` first.** The prompt cache expires after 1 h, so the next prompt re-sends the full context uncached. If a worker sat idle over 1 h, `/clear` it before the next brief unless its context is small (under ~15%) and the brief continues its last task.
+- **Handoff at task end, not after days.** When the user's task is done (workers `idle`/`done`, result reported), run **Reset** (handoff file, workers `/clear`) and ask the user to `/clear` you. Do the same if the user comes back after over 1 h idle and your context is large. Never let a session run for days on one context.
 - To check usage, prompt the worker with `/context` and read the result.
 - Over **15%**: when it is `idle`/`done`, `herdr agent prompt <w> "/compact Keep: goal, decisions, files touched, next steps."`
 - Up to **35%** is fine if the job is almost done — finish instead.
