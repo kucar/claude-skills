@@ -136,6 +136,7 @@ Answer: Yes. It stays below the 10s timeout.
 
 Context size is the main token cost: every request re-sends the whole context.
 
+- **One ticket per brief, not one plan phase** (owner 2026-11-25, tursu-studios MDR-47). A worker or Agent-tool subagent gets one ticket and reports in ≤5 lines; the plan stays in a file. A new subagent for each ticket, never one subagent for a whole phase (they grew to 1.2M tokens and cost ~45% of a week). `autoCompactWindow: 200000` in `~/.claude/settings.json` is the safety net, not the plan.
 - **`/clear` between unrelated briefs.** When a worker is `idle`/`done` and its next brief is a new, unrelated task, first `herdr agent prompt <w> "/clear"`, then send the brief. The brief file carries what the task needs. Keep the context only when the next brief continues the same task.
 - **Idle over 1 h → `/clear` first.** The prompt cache expires after 1 h, so the next prompt re-sends the full context uncached. If a worker sat idle over 1 h, `/clear` it before the next brief unless its context is small (under ~15%) and the brief continues its last task.
 - **Handoff at task end, not after days.** When the user's task is done (workers `idle`/`done`, result reported), run **Reset** (handoff file, workers `/clear`) and ask the user to `/clear` you. Do the same if the user comes back after over 1 h idle and your context is large. Never let a session run for days on one context.
