@@ -12,10 +12,13 @@ You are the **orchestrator** (the brain). The workers do the work. Use the `herd
 ```bash
 P=$(echo "${HERDR_PANE_ID/:/}" | tr A-Z a-z)   # w8:pE -> w8pe (IDs carry the workspace, so unique; agent names must be lowercase)
 H=~/.claude/handoffs/$(basename "$PWD")    # never inside the repo
+R=~/.claude/handoffs/ma/$P                 # run folder: briefs, reports, open items, wait state (bin/ma.py uses it)
+MA=~/.claude/skills/multi-agent-session/bin/ma.py   # a path, not "python3 …": zsh does not split $MA into words
 ```
 
 - Workers: `$P-w1` … `$P-w6` (3 core + up to 3 extra). Below, `w1`/`<w>` means these full names.
-- Your handoff: `$H/orchestrator-$P.md`. Briefs: `$H/brief-$P-w1.md` (w2, …).
+- Your handoff: `$H/orchestrator-$P.md`. Each ticket has a code that is used once only (for example `T7`, `T7b` for a retry):
+  brief `$R/brief-<w>-<code>.md`, report `$R/report-<code>.md`. Never write to an old brief or report name.
 - Workers with other prefixes belong to another orchestrator — never touch them, never touch their files.
 
 ## Worker model `M`
@@ -39,7 +42,7 @@ If a task is beyond `M`, split it smaller, do the hard part yourself, or tell th
 ## Step 0: Start, Resume or Reset? Check Herdr and the file, not your memory
 
 1. `test "${HERDR_ENV:-}" = 1` — if it fails, say "not inside Herdr" and stop.
-2. `grep -q herdr-busy-label ~/.claude/settings.json` — if it fails, the pane-label hooks are missing. Ask the user, then run `sh ~/.claude/skills/multi-agent-session/hooks/install.sh`. New hooks load only in newly started Claude sessions (restart this one later; workers you start now get them).
+2. `grep -q herdr-busy-label ~/.claude/settings.json && grep -q 'ma.py.*guard' ~/.claude/settings.json` — if it fails, the pane-label hooks or the Stop guard are missing. Ask the user, then run `sh ~/.claude/skills/multi-agent-session/hooks/install.sh`. New hooks load only in newly started Claude sessions (restart this one later; workers you start now get them).
 3. `herdr agent list` and `test -f "$H/orchestrator-$P.md"`:
 
 | Workers `$P-w*` exist | Handoff file exists | Do |
@@ -53,7 +56,7 @@ If a task is beyond `M`, split it smaller, do the hard part yourself, or tell th
 ## Start
 
 1. Delete stale files from an old session with the same pane ID — exact names only:
-   `rm -f "$H/orchestrator-$P.md" "$H"/brief-$P-w{1,2,3,4,5,6}.md`
+   `rm -f "$H/orchestrator-$P.md"; rm -rf "$R"` (the run folder belongs to this pane only)
 2. Split the bottom half into 3 equal side-by-side panes (tested: gives exact thirds). Take each new pane ID from `.result.pane.pane_id`:
 
 ```bash
@@ -78,14 +81,15 @@ herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M"
 
 1. Read `$H/orchestrator-$P.md` (it gives `M` and the worker list), then delete it.
 2. If core workers `w1`–`w3` are missing, start them again before the next brief (see "Start missing workers").
-3. Tell the user in one line what you continue with, the worker model, and the previous session ID from the file.
+3. `$MA item list` and `cat "$R/sent"`: open tickets and items continue; arm `$MA wait` before you stop.
+4. Tell the user in one line what you continue with, the worker model, and the previous session ID from the file.
 
 ## Start missing workers
 
 Workers can be gone (closed after a cleanup request, or by hand). Start one again only when you need it, with the same name and `M`:
 - All three core workers gone: run the Start split commands (step 2, not step 1).
 - Some gone: split the pane of a remaining worker as in "Extra workers", then `herdr agent start <same-name> --kind claude --pane <new pane> -- --model "$M"`.
-- Send its brief again if its task is not done.
+- Task not done: `$MA drop <code>`, then send it again under a new code (copy the brief to `brief-<w>-<code>r.md`, `$MA send`).
 
 ## Cleanup request
 
@@ -111,13 +115,42 @@ Later, start workers again as in "Start missing workers".
 
 ## How to run the workers
 
-- Split work into clear, independent tasks sized for `M`. For each task overwrite the worker's brief file (goal, files/area, skill to use, what "done" means, "report back in ≤5 lines") and prompt: `herdr agent prompt <w> "Read <brief path> and do it."` This avoids quoting problems with long text. Write a new brief only when that worker is `idle`/`done`.
-- Pick skills for them: mostly `superpowers:*` and `grill-with-docs`; others when the task fits. Repo rules (CLAUDE.md, code-owner agents) still apply to workers.
-- Wait with `herdr agent wait <w> --until idle --until done --until blocked`. **Never end your turn with workers busy and no wait running**: workers cannot message you. After you send a brief, start the wait with the Bash tool `run_in_background: true` (one wait for each worker, `--timeout 3600000`). You wake up when it exits. Then read the result and report to the user. Pane labels (`herdr pane get <pane> | jq -r .result.pane.label`): `🔴 BUSY` = in a turn; `🟡 BG n` = idle and can talk, but n background tasks (shells, subagents, monitors) still run — its task is not done; it starts a new turn by itself when they end, so wait again. Read only what you need: `herdr agent read <w> --source recent --lines 60`. Your context matters too.
+- Split work into clear, independent tasks sized for `M`; give each task a new ticket code. Write the brief to
+  `$R/brief-<w>-<code>.md` (goal, files/area, skill to use, what "done" means, and the worker rules below), then
+  `$MA send <w> <code>`. It refuses a used code, checks the worker started (sends once more if not), and tells the worker
+  to write `$R/report-<code>.md` (first line `<code> DONE|FAIL|BLOCKED`, then ≤5 lines). Send only to an `idle`/`done` worker.
+- Worker rules (put them in every brief): every background command has a time limit (`timeout`, `--timeout`, bounded loop);
+  waiting on hardware or the owner → write the report with `BLOCKED <what>` and end the turn; never wait on another worker
+  (the orchestrator passes results on).
+- **Wait only with `$MA wait`, Bash tool `run_in_background: true`. Never write your own wait loop, never use
+  `herdr agent wait` for this.** It sleeps (no tokens) over every open ticket and item and exits on the first new event:
+  - `REPORT <w> (<code>)` — the worker is idle AND the report exists. Only this means finished. The pane label does not
+    matter (`🟡 BG n` on a finished worker is a stray task, not work).
+  - `BLOCKED` — a permission prompt or question dialog. `UNKNOWN`, `GONE`, `ERROR` — read the pane.
+  - `IDLE-NO-REPORT` — the turn ended without a report (a question in text, a stale brief): read and answer. A ticket
+    that will get no report (you resend it under a new code, the worker is gone): `$MA drop <code>`, or it stays open.
+  - `STRAY-BG` — idle with a background task for 20 min and no report: read the pane, stop the task or tell the owner.
+  - `OVERDUE` — an open item is due (below).
+  - `NO-PROGRESS` — nothing changed for 45 min (hard limit 3 h): read the panes, act, arm again.
+  An event wakes you once; the next wait does not repeat it. After each wake: act, then arm `$MA wait` again while work is
+  open (it prints `NOTHING-OPEN` when nothing is). **A Stop hook blocks your stop while a ticket or item is open and no
+  wait runs.**
+- A `PUSH:` line in the wait output (a `BLOCKED` worker, a `<code> BLOCKED` report, an overdue owner item): load the
+  deferred **PushNotification** tool once per session (ToolSearch `select:PushNotification`), call it once with that text (the owner gets it on the phone),
+  then arm the wait again for the other workers. Do not wait for the owner's answer before you go on with other work.
+- Read only what you need: `herdr agent read <w> --source recent --lines 60`. Your context matters too.
 - Check their work before calling it done. Be strict on correctness, safety and repo rules; flexible on style and small choices.
+
+## Open items: each one has an owner and a time
+
+Anything that waits outside a ticket (a TestFlight build the owner must install, a store review, an owner answer, a phone on
+the cable) gets an item: `$MA item add <owner|w2|orchestrator> <minutes> <what>`, for example
+`$MA item add owner 60 "install TestFlight build 14 and play level 3"`. At the due time the wait wakes you with `OVERDUE`:
+open a task for it (send a `PUSH:`, brief a worker, or ask the owner). Close it with `$MA item done <id>`; `$MA item list` shows them.
 
 ## Answering workers' questions as the user
 
+- A question in text ends the worker's turn (`IDLE-NO-REPORT`); a question dialog (`AskUserQuestion`) shows as `BLOCKED`.
 - Superpowers / grilling / design questions: answer on the user's behalf like a human owner would — short, decisive, with a reason. Not robotic.
 - Never change a project's direction (scope, product goals) on your own — ask the user.
 - Report every answer you gave in ASD-STE100 simple English, this exact shape:
@@ -129,8 +162,11 @@ Answer: Yes. It stays below the 10s timeout.
 
 ## Permission prompts (worker is `blocked`)
 
-- Approve normal work in the repo (read, edit, tests, local commands).
-- **Ask the user first** for: installing any new skill or plugin (prompt-injection risk), git push, deleting files or branches, anything outside the repo, anything that sends data outside.
+- In auto mode you cannot answer a worker's dialog (send-keys to it is blocked), so a `BLOCKED` worker waits for the owner:
+  the wait prints a `PUSH:` line, you send it, and you keep the other workers going.
+- If you can answer (not auto mode): approve normal work in the repo (read, edit, tests, local commands).
+  **Ask the user first** for: installing any new skill or plugin (prompt-injection risk), git push, deleting files or branches,
+  anything outside the repo, anything that sends data outside.
 
 ## Worker context
 
@@ -150,7 +186,7 @@ Context size is the main token cost: every request re-sends the whole context.
 1. `herdr agent get <w>` → note its pane ID.
 2. `herdr agent prompt <w> "/exit"`, then check the pane is back to a shell (`herdr pane read <pane> --source visible --lines 5`).
 3. `herdr agent start <same-name> --kind claude --pane <same-pane> -- --model "$M"`.
-4. Send its brief again if the task is not done.
+4. Task not done: `$MA drop <code>`, then send it again under a new code (copy the brief to `brief-<w>-<code>r.md`, `$MA send`).
 
 ## Two orchestrators, one repo
 

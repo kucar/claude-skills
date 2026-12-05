@@ -16,9 +16,8 @@ Needs: Claude Code, `herdr` + its skill, `jq`, the `superpowers` plugin. `grill-
 git clone https://github.com/kucar/claude-skills.git ~/claude-skills
 mkdir -p ~/.claude/skills
 ln -s ~/claude-skills/multi-agent-session ~/.claude/skills/multi-agent-session
-sh ~/claude-skills/multi-agent-session/hooks/install.sh   # pane labels: 🔴 BUSY / 🟡 BG n (background tasks)
+sh ~/claude-skills/multi-agent-session/hooks/install.sh   # pane labels + the orchestrator Stop guard
+python3 ~/claude-skills/multi-agent-session/tests/test_ma.py  # fake-worker test of the wait (must pass)
 ```
 
-Update later with `git -C ~/claude-skills pull`.
-
-No git on the machine? Paste [SETUP_PROMPT.md](multi-agent-session/SETUP_PROMPT.md) into Claude Code instead.
+Update later with `git -C ~/claude-skills pull`. The skill has one source: this folder (no pasted copies).

@@ -1,18 +1,22 @@
 #!/bin/sh
-# Adds the Herdr pane-label hooks to ~/.claude/settings.json. Safe to run again.
+# Adds the Herdr pane-label hooks and the orchestrator Stop guard (bin/ma.py guard) to ~/.claude/settings.json.
+# Safe to run again. The guard does nothing outside a multi-agent-session orchestrator pane.
 set -eu
 S="$HOME/.claude/settings.json"
-H="$(cd "$(dirname "$0")" && pwd)/herdr-busy-label.sh"
-chmod +x "$H"
+D="$(cd "$(dirname "$0")/.." && pwd)"
+H="$D/hooks/herdr-busy-label.sh"
+G="$D/bin/ma.py"
+chmod +x "$H" "$G"
 mkdir -p "$(dirname "$S")"; [ -f "$S" ] || echo '{}' > "$S"
-cp "$S" "$S.bak"
+B="$S.bak-$(date +%Y%m%d-%H%M%S)"
+cp "$S" "$B"
 tmp=$(mktemp)
-jq --arg h "sh '$H'" '
-  def entry(a): {hooks: [{type: "command", command: ($h + " " + a), timeout: 5}]};
-  def clean: map(select(any(.hooks[]?; .command | test("herdr-busy-label")) | not));
+jq --arg h "sh '$H'" --arg g "python3 '$G' guard" '
+  def entry(c; t): {hooks: [{type: "command", command: c, timeout: t}]};
+  def clean: map(select(any(.hooks[]?; .command | test("herdr-busy-label|ma\\.py.* guard")) | not));
   .hooks //= {}
-  | .hooks.UserPromptSubmit = ((.hooks.UserPromptSubmit // []) | clean) + [entry("busy")]
-  | .hooks.Stop             = ((.hooks.Stop // []) | clean) + [entry("idle")]
-  | .hooks.StopFailure      = ((.hooks.StopFailure // []) | clean) + [entry("idle")]
+  | .hooks.UserPromptSubmit = ((.hooks.UserPromptSubmit // []) | clean) + [entry($h + " busy"; 5)]
+  | .hooks.Stop             = ((.hooks.Stop // []) | clean) + [entry($h + " idle"; 5), entry($g; 10)]
+  | .hooks.StopFailure      = ((.hooks.StopFailure // []) | clean) + [entry($h + " idle"; 5)]
 ' "$S" > "$tmp" && mv "$tmp" "$S"
-echo "Herdr label hooks installed in $S (backup: $S.bak). Restart Claude sessions to load them."
+echo "Herdr label hooks and the Stop guard installed in $S (backup: $B). Restart Claude sessions to load them."
