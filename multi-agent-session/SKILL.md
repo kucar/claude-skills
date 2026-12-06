@@ -14,7 +14,12 @@ P=$(echo "${HERDR_PANE_ID/:/}" | tr A-Z a-z)   # w8:pE -> w8pe (IDs carry the wo
 H=~/.claude/handoffs/$(basename "$PWD")    # never inside the repo
 R=~/.claude/handoffs/ma/$P                 # run folder: briefs, reports, open items, wait state (bin/ma.py uses it)
 MA=~/.claude/skills/multi-agent-session/bin/ma.py   # a path, not "python3 …": zsh does not split $MA into words
+WS=(); test -f ~/.claude/worker-settings.json && WS=(--settings ~/.claude/worker-settings.json --no-chrome)   # optional lean worker profile
 ```
+
+- `WS`: if the user keeps a worker settings profile at `~/.claude/worker-settings.json` (for example fewer tools, skills and connectors), workers start with it and without Chrome. No file → `WS` is empty and workers start like a normal session.
+  A ticket that needs what the profile turns off (an owner page, Chrome, mail, a video skill) goes to a worker started without `"${WS[@]}"` (an extra worker; say so in one line).
+  Shell variables do not live from one Bash call to the next: set `WS` (and `M`) in the same command as each `herdr agent start`, or the worker starts without the profile and no error shows.
 
 - Workers: `$P-w1` … `$P-w6` (3 core + up to 3 extra). Below, `w1`/`<w>` means these full names.
 - Your handoff: `$H/orchestrator-$P.md`. Each ticket has a code that is used once only (for example `T7`, `T7b` for a retry):
@@ -63,9 +68,9 @@ If a task is beyond `M`, split it smaller, do the hard part yourself, or tell th
 P1=$(herdr pane split --current --direction down --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)
 P2=$(herdr pane split "$P1" --direction right --ratio 0.333 --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)
 P3=$(herdr pane split "$P2" --direction right --ratio 0.5 --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)
-herdr agent start "$P-w1" --kind claude --pane "$P1" -- --model "$M"
-herdr agent start "$P-w2" --kind claude --pane "$P2" -- --model "$M"
-herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M"
+herdr agent start "$P-w1" --kind claude --pane "$P1" -- --model "$M" "${WS[@]}"
+herdr agent start "$P-w2" --kind claude --pane "$P2" -- --model "$M" "${WS[@]}"
+herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M" "${WS[@]}"
 ```
 
 3. Tell the user in one line: "3 workers ready on <M>. Waiting for a task." Then wait.
@@ -74,7 +79,7 @@ herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M"
 
 - Add one when there is more independent work than free workers and the work is worth the cost. Do not add one to go faster on a single task.
 - Up to 3 extra (`w4`–`w6`), no need to ask; tell the user in one line. More than 6 in total → ask the user.
-- Split the pane of an idle core worker: `PX=$(herdr pane split <pane of w1/w2/w3> --direction down --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)`, then `herdr agent start "$P-w4" --kind claude --pane "$PX" -- --model "$M"`.
+- Split the pane of an idle core worker: `PX=$(herdr pane split <pane of w1/w2/w3> --direction down --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)`, then `herdr agent start "$P-w4" --kind claude --pane "$PX" -- --model "$M" "${WS[@]}"`.
 - When its task is done and no more parallel work waits: `herdr agent prompt <w> "/exit"`, then `herdr pane close <its pane>`. Core workers `w1`–`w3` stay.
 
 ## Resume (after the user ran /clear)
@@ -88,7 +93,7 @@ herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M"
 
 Workers can be gone (closed after a cleanup request, or by hand). Start one again only when you need it, with the same name and `M`:
 - All three core workers gone: run the Start split commands (step 2, not step 1).
-- Some gone: split the pane of a remaining worker as in "Extra workers", then `herdr agent start <same-name> --kind claude --pane <new pane> -- --model "$M"`.
+- Some gone: split the pane of a remaining worker as in "Extra workers", then `herdr agent start <same-name> --kind claude --pane <new pane> -- --model "$M" "${WS[@]}"`.
 - Task not done: `$MA drop <code>`, then send it again under a new code (copy the brief to `brief-<w>-<code>r.md`, `$MA send`).
 
 ## Cleanup request
@@ -187,7 +192,7 @@ Context size is the main token cost: every request re-sends the whole context.
 
 1. `herdr agent get <w>` → note its pane ID.
 2. `herdr agent prompt <w> "/exit"`, then check the pane is back to a shell (`herdr pane read <pane> --source visible --lines 5`).
-3. `herdr agent start <same-name> --kind claude --pane <same-pane> -- --model "$M"`.
+3. `herdr agent start <same-name> --kind claude --pane <same-pane> -- --model "$M" "${WS[@]}"`.
 4. Task not done: `$MA drop <code>`, then send it again under a new code (copy the brief to `brief-<w>-<code>r.md`, `$MA send`).
 
 ## Two orchestrators, one repo
