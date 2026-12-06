@@ -121,7 +121,9 @@ Later, start workers again as in "Start missing workers".
   to write `$R/report-<code>.md` (first line `<code> DONE|FAIL|BLOCKED`, then ≤5 lines). Send only to an `idle`/`done` worker.
 - Worker rules (put them in every brief): every background command has a time limit (`timeout`, `--timeout`, bounded loop);
   waiting on hardware or the owner → write the report with `BLOCKED <what>` and end the turn; never wait on another worker
-  (the orchestrator passes results on).
+  (the orchestrator passes results on). A fix brief names its round (`Round: N`, the same problem counts on); from round 3
+  of a technical fix it asks first for an `## Outside help` section (links + summary from the sources in tursu-studios
+  `docs/help-sources.md`) in the round record (tursu-studios MDR-68).
 - **Wait only with `$MA wait`, Bash tool `run_in_background: true`. Never write your own wait loop, never use
   `herdr agent wait` for this.** It sleeps (no tokens) over every open ticket and item and exits on the first new event:
   - `REPORT <w> (<code>)` — the worker is idle AND the report exists. Only this means finished. The pane label does not
