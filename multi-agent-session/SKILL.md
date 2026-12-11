@@ -82,11 +82,11 @@ herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M" "${WS[@]}"
 - Split the pane of an idle core worker: `PX=$(herdr pane split <pane of w1/w2/w3> --direction down --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)`, then `herdr agent start "$P-w4" --kind claude --pane "$PX" -- --model "$M" "${WS[@]}"`.
 - When its task is done and no more parallel work waits: `herdr agent prompt <w> "/exit"`, then `herdr pane close <its pane>`. Core workers `w1`–`w3` stay.
 
-## Resume (after the user ran /clear)
+## Resume (after a /clear: your own handoff or the user's)
 
 1. Read `$H/orchestrator-$P.md` (it gives `M` and the worker list), then delete it.
 2. If core workers `w1`–`w3` are missing, start them again before the next brief (see "Start missing workers").
-3. `$MA item list` and `cat "$R/sent"`: open tickets and items continue; arm `$MA wait` before you stop.
+3. `$MA status` and `$MA item list`: tickets with a report line came in during the handover, so act on them; open tickets and items continue. Arm `$MA wait` before you stop.
 4. Tell the user in one line what you continue with, the worker model, and the previous session ID from the file.
 
 ## Start missing workers
@@ -116,14 +116,15 @@ Later, start workers again as in "Start missing workers".
    `Worker model: <M>`
    `Previous session: <value of $CLAUDE_CODE_SESSION_ID> (full history: /resume it)`
 4. `herdr agent prompt <w> "/clear"` for each core worker. Keep the panes.
-5. Tell the user: "Handoff saved. Run `/clear`, then type `multi agent session`." **Never clear or restart yourself** — the user does that.
+5. `$MA handoff "$H/orchestrator-$P.md"`, tell the user in one line "Handoff saved; this pane clears and resumes itself", and end your turn.
 
 ## How to run the workers
 
 - Split work into clear, independent tasks sized for `M`; give each task a new ticket code. Write the brief to
   `$R/brief-<w>-<code>.md` (goal, files/area, skill to use, what "done" means, and the worker rules below), then
-  `$MA send <w> <code>`. It refuses a used code, checks the worker started (sends once more if not), and tells the worker
-  to write `$R/report-<code>.md` (first line `<code> DONE|FAIL|BLOCKED`, then ≤5 lines). Send only to an `idle`/`done` worker.
+  `$MA send <w> <code>`. It gives the worker `/clear` first, refuses a used code, checks the worker started (sends once
+  more if not), and tells the worker to write `$R/report-<code>.md` (first line `<code> DONE|FAIL|BLOCKED`, then ≤5
+  lines). Send only to an `idle`/`done` worker. `--keep`: the brief continues the worker's last ticket (see "Context").
 - Worker rules (put them in every brief): every background command has a time limit (`timeout`, `--timeout`, bounded loop);
   waiting on hardware or the owner → write the report with `BLOCKED <what>` and end the turn; never wait on another worker
   (the orchestrator passes results on). A fix brief names its round (`Round: N`, the same problem counts on); from round 3
@@ -175,18 +176,23 @@ Answer: Yes. It stays below the 10s timeout.
   **Ask the user first** for: installing any new skill or plugin (prompt-injection risk), git push, deleting files or branches,
   anything outside the repo, anything that sends data outside.
 
-## Worker context
+## Context: when to hand over (measured, not guessed)
 
-Context size is the main token cost: every request re-sends the whole context.
+Every request re-sends the whole context, and a new session already starts at ~57k tokens. `ma.py` reads the real size
+from each session log (herdr gives the session ID), so never prompt `/context` and never estimate a percent.
 
-- **One ticket per brief, not one plan phase** (owner 2026-11-25, tursu-studios MDR-47). A worker or Agent-tool subagent gets one ticket and reports in ≤5 lines; the plan stays in a file. A new subagent for each ticket, never one subagent for a whole phase (they grew to 1.2M tokens and cost ~45% of a week). `autoCompactWindow: 200000` in `~/.claude/settings.json` is the safety net, not the plan.
-- **`/clear` between unrelated briefs.** When a worker is `idle`/`done` and its next brief is a new, unrelated task, first `herdr agent prompt <w> "/clear"`, then send the brief. The brief file carries what the task needs. Keep the context only when the next brief continues the same task.
-- **Idle over 1 h → `/clear` first.** The prompt cache expires after 1 h, so the next prompt re-sends the full context uncached. If a worker sat idle over 1 h, `/clear` it before the next brief unless its context is small (under ~15%) and the brief continues its last task.
-- **Handoff at task end, not after days.** When the user's task is done (workers `idle`/`done`, result reported), run **Reset** (handoff file, workers `/clear`) and ask the user to `/clear` you. Do the same if the user comes back after over 1 h idle and your context is large. Never let a session run for days on one context.
-- To check usage, prompt the worker with `/context` and read the result.
-- Over **15%**: when it is `idle`/`done`, `herdr agent prompt <w> "/compact Keep: goal, decisions, files touched, next steps."`
-- Up to **35%** is fine if the job is almost done — finish instead.
-- Workers only. Never restart yourself — the user refreshes your context.
+- **One ticket per brief, not one plan phase** (owner 2026-11-25, tursu-studios MDR-47). A worker or Agent-tool subagent gets one ticket and reports in ≤5 lines; the plan stays in a file. A new subagent for each ticket, never one subagent for a whole phase.
+- **Workers: `$MA send` decides.** It gives the worker `/clear` before each ticket; the brief carries the task.
+  `--keep` only when the brief continues the worker's last ticket (a fix round, a follow-up). `send` still clears above
+  120k (`MA_CTX_KEEP`) or after 1 h idle (the prompt cache expired) and prints `CLEARED … despite --keep`.
+- **You: read the last line of each `$MA wait`, `send` and `status`.** `ORCH-CTX 124k` is your size.
+  `HANDOFF-NOW` (above 150k, `MA_CTX_ORCH`; auto-compaction fires at ~167k and loses detail) means: hand over at once,
+  also with tickets open (the workers go on):
+  1. Write `$H/orchestrator-$P.md` as in Reset step 3 (goal, decisions, open tickets and items, `Worker model: <M>`, `Previous session: …`).
+  2. `$MA handoff "$H/orchestrator-$P.md"`. It stops your wait; when your turn has ended it types `/clear`, then `multi agent session` into this pane (owner decision 2026-12-11, tursu-studios DECISIONS).
+  3. End your turn. Do not arm a wait (the Stop guard lets you stop while the handoff runs). The new session does Resume.
+- **Task done:** when the user's task is done and reported, run **Reset** (it ends with the same handoff).
+- `$MA status`: every ticket (open, or its report line) and each worker's context and idle time.
 
 ## Replace a worker (only if it hangs or breaks)
 

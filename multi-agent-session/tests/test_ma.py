@@ -22,7 +22,10 @@ class MA(unittest.TestCase):
         fh.chmod(0o755)
         self.env = {**os.environ, "HERDR": str(fh), "FAKE": str(self.F), "MA_DIR": str(self.R), "HERDR_ENV": "1",
                     "HERDR_PANE_ID": "t:p1", "MA_POLL": "0.1", "MA_STRAY": str(STRAY), "MA_QUIET": str(QUIET),
-                    "MA_MAX": "20", "MA_SEND_WAIT": "1"}
+                    "MA_MAX": "20", "MA_SEND_WAIT": "1", "MA_PROJECTS": str(d / "projects"), "CLAUDE_CODE_SESSION_ID": "",
+                    "MA_CTX_KEEP": "100000", "MA_CTX_ORCH": "150000"}
+        (d / "projects/proj").mkdir(parents=True)
+        self.projects = d / "projects/proj"
         for i in (1, 2, 3):
             self.agent(f"w{i}", "idle")
         self.procs = []
@@ -36,7 +39,20 @@ class MA(unittest.TestCase):
     def agent(self, w, status, label=""):
         (self.F / "agents" / f"{P}-{w}.json").write_text(json.dumps({
             "agent": "claude", "agent_status": status, "name": f"{P}-{w}", "pane_id": f"t:p{w}", "state_change_seq": 1,
-            "label": label}))
+            "label": label, "agent_session": {"value": f"sid-{w}"}}))
+
+    def log(self, sid, tokens, age=0, compact_to=None):  # a Claude session log whose last call carried `tokens`
+        f = self.projects / f"{sid}.jsonl"
+        rows = [{"type": "assistant", "message": {"usage": {"input_tokens": 5, "cache_read_input_tokens": tokens - 5}}}]
+        if compact_to is not None:
+            rows.append({"type": "system", "subtype": "compact_boundary", "compactMetadata": {"postTokens": compact_to}})
+        f.write_text("not json\n" + "".join(json.dumps(r) + "\n" for r in rows))
+        os.utime(f, (time.time() - age, time.time() - age))
+
+    def orchestrator(self, status="working"):  # this pane (HERDR_PANE_ID t:p1) as herdr shows it
+        (self.F / "agents" / "orch.json").write_text(json.dumps({
+            "agent": "claude", "agent_status": status, "name": "orch", "pane_id": "t:p1", "state_change_seq": 1,
+            "agent_session": {"value": "sid-orch"}}))
 
     def worker(self, w, *steps):  # a fake worker runs in the background
         self.procs.append(subprocess.Popen(["sh", str(T / "fake_worker.sh"), f"{P}-{w}", *steps], env=self.env))
@@ -241,6 +257,80 @@ class MA(unittest.TestCase):
         self.assertEqual(json.loads(self.ma("guard")[0])["decision"], "block", "an open item needs a wait too")
         self.ma("item", "done", "1")
         self.assertEqual(self.ma("guard")[0], "", "all work closed")
+
+
+    # --- context: a worker with a used context gets /clear before a new ticket; --keep only while small and warm ---
+    def test_send_clears_used_worker(self):
+        prompts = lambda: [l.split("\t")[1] for l in (self.F / "prompts.log").read_text().splitlines()]
+        (self.R / f"brief-{P}-w1-T1.md").write_text("x")
+        self.assertEqual(self.ma("send", "w1", "T1")[0], f"SENT T1 to {P}-w1")  # no log yet: fresh, no /clear
+        self.assertNotIn("/clear", prompts())
+        self.agent("w1", "idle")
+        self.log("sid-w1", 60_000)
+        (self.R / f"brief-{P}-w1-T2.md").write_text("x")
+        self.assertEqual(self.ma("send", "w1", "T2")[0], f"SENT T2 to {P}-w1")
+        self.assertEqual(prompts()[-2], "/clear")
+        self.agent("w1", "idle")
+        self.log("sid-w1", 60_000)
+        (self.R / f"brief-{P}-w1-T3.md").write_text("x")
+        self.ma("send", "w1", "T3", "--keep")
+        self.assertNotEqual(prompts()[-2], "/clear", "--keep on a small, warm context keeps it")
+        for tokens, age in ((130_000, 0), (60_000, 3700)):
+            self.agent("w1", "idle")
+            self.log("sid-w1", tokens, age)
+            code = f"T{tokens}"
+            (self.R / f"brief-{P}-w1-{code}.md").write_text("x")
+            out = self.ma("send", "w1", code, "--keep")[0]
+            self.assertTrue(out.startswith(f"CLEARED {P}-w1 despite --keep"), out)
+            self.assertEqual(prompts()[-2], "/clear")
+        self.agent("w1", "idle")
+        self.log("sid-w1", 130_000, compact_to=30_000)  # compacted: the size after the compaction counts
+        (self.R / f"brief-{P}-w1-T4.md").write_text("x")
+        self.assertEqual(self.ma("send", "w1", "T4", "--keep")[0], f"SENT T4 to {P}-w1")
+
+    # --- the orchestrator sees its own context on each wake, and HANDOFF-NOW above the limit ---
+    def test_orchestrator_context_line(self):
+        self.orchestrator()
+        self.ticket("T1", "w1")
+        (self.R / "report-T1.md").write_text("T1 DONE\n")
+        self.log("sid-orch", 90_000)
+        self.assertEqual(self.ma("wait")[0].splitlines(), [f"REPORT {P}-w1 (T1): T1 DONE", "ORCH-CTX 90k"])
+        self.log("sid-orch", 160_000)
+        out = self.ma("wait")[0].splitlines()
+        self.assertEqual(out[0], "NOTHING-OPEN: no open ticket or item")
+        self.assertTrue(out[1].startswith("HANDOFF-NOW: your context is 160k (limit 150k)"), out)
+        self.log("sid-w1", 42_000)
+        out = self.ma("status")[0].splitlines()
+        self.assertEqual(out[0], f"T1 {P}-w1: T1 DONE")
+        self.assertEqual(out[1], f"{P}-w1 idle: context 42k, idle 0 min")
+        self.assertEqual(out[2], f"{P}-w2 idle: fresh")
+
+    # --- self-handoff: when the turn has ended, the pane gets /clear, then the resume prompt; stop allowed meanwhile ---
+    def test_handoff_clears_and_resumes(self):
+        self.orchestrator("working")
+        self.ticket("T1", "w1")
+        self.agent("w1", "working")
+        hf = self.R / "handoff.md"
+        self.assertIn("write the handoff file", self.ma("handoff", str(hf))[0])
+        hf.write_text("goal\nWorker model: opus\n")
+        w = subprocess.Popen([sys.executable, str(MA_PY), "wait"], env=self.env, stdout=subprocess.DEVNULL)
+        self.procs.append(w)
+        time.sleep(0.5)
+        out, _, rc = self.ma("handoff", str(hf))
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith("HANDOFF armed"), out)
+        self.assertIsNotNone(w.wait(timeout=5), "the old wait is stopped")
+        self.assertEqual(self.ma("guard")[0], "", "the handoff runs: the stop is allowed")
+        time.sleep(0.5)
+        self.assertFalse((self.F / "prompts.log").exists(), "no /clear while the turn runs")
+        self.orchestrator("idle")
+        for _ in range(50):
+            if not (self.R / "handoff.pid").exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual((self.F / "prompts.log").read_text().splitlines(),
+                         ["t:p1\t/clear", "t:p1\tmulti agent session"])
+        self.assertEqual(json.loads(self.ma("guard")[0])["decision"], "block", "handoff over: T1 needs a wait again")
 
 
 if __name__ == "__main__":

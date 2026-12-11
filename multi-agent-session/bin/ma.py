@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """multi-agent-session runtime (studio MDR-59). Never write your own wait loop: use this.
 
-  ma.py send <worker> <code>              prompt the worker with $R/brief-<worker>-<code>.md; a code is used once only
+  ma.py send <worker> <code> [--keep]     /clear the worker, then prompt it with $R/brief-<worker>-<code>.md; a code is
+                                          used once only. --keep: same task, no /clear (refused above MA_CTX_KEEP or 1 h idle)
+  ma.py status                            tickets (open or report line), context of each worker and of the orchestrator
+  ma.py handoff <handoff-file>            orchestrator over MA_CTX_ORCH: after this turn ends, /clear this pane and resume
   ma.py drop <code>                       close a ticket that will get no report (resent under a new code, worker gone)
   ma.py wait                              sleep until the first new event of an open ticket or item, print it, exit
   ma.py item add <who> <minutes> <text>   open item with an owner and a due time (wakes `wait` when due)
@@ -20,6 +23,11 @@ STRAY = float(os.environ.get("MA_STRAY", 1200))      # idle + background task th
 QUIET = float(os.environ.get("MA_QUIET", 2700))      # nothing changed this long = NO-PROGRESS
 LIMIT = float(os.environ.get("MA_MAX", 10800))       # hard limit of one wait
 SEND_WAIT = float(os.environ.get("MA_SEND_WAIT", 20))
+CTX_KEEP = int(os.environ.get("MA_CTX_KEEP", 120_000))   # --keep refused above this: the worker gets /clear
+CTX_ORCH = int(os.environ.get("MA_CTX_ORCH", 150_000))   # orchestrator hands over above this (auto-compact fires ~167k)
+CACHE_TTL = 3600                                         # prompt cache expires: an older context is re-sent uncached
+PROJECTS = Path(os.environ.get("MA_PROJECTS", Path.home() / ".claude/projects"))
+RESUME = "multi agent session"
 CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -45,6 +53,51 @@ def agents(p):
     if res is None:
         raise RuntimeError("herdr agent list failed")
     return {a["name"]: a for a in res.get("agents", []) if (a.get("name") or "").startswith(p + "-w")}
+
+
+def session(a):
+    return ((a or {}).get("agent_session") or {}).get("value")
+
+
+def ctx(sid):
+    """(context tokens, seconds since the log changed) of a Claude session, from its log; None = no log (fresh)."""
+    f = next(PROJECTS.glob(f"*/{sid}.jsonl"), None) if sid else None
+    if not f:
+        return None
+    with open(f, "rb") as h:
+        h.seek(max(0, f.stat().st_size - 4_000_000))
+        tail = h.read().splitlines()
+    for raw in reversed(tail):
+        try:
+            j = json.loads(raw)
+        except ValueError:
+            continue
+        if j.get("type") == "system" and j.get("subtype") == "compact_boundary":
+            n = (j.get("compactMetadata") or {}).get("postTokens") or 0
+        elif j.get("type") == "assistant" and (j.get("message") or {}).get("usage"):
+            u = j["message"]["usage"]
+            n = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        else:
+            continue
+        return n, time.time() - f.stat().st_mtime
+    return None
+
+
+def k(n):
+    return f"{n // 1000}k"
+
+
+def orch_ctx():
+    try:
+        pane = herdr("pane", "get", os.environ.get("HERDR_PANE_ID", "")).get("result", {}).get("pane")
+        c = ctx(session(pane) or os.environ.get("CLAUDE_CODE_SESSION_ID"))  # herdr follows /clear; the env var not
+    except Exception:
+        return
+    if not c:
+        return
+    print(f"ORCH-CTX {k(c[0])}" if c[0] <= CTX_ORCH else
+          f"HANDOFF-NOW: your context is {k(c[0])} (limit {k(CTX_ORCH)}): write the handoff file, run "
+          f"`{Path(__file__).resolve()} handoff <file>`, end your turn")
 
 
 def lines(f):
@@ -84,12 +137,16 @@ def open_items(R):
     return {i: j for i, j in items.items() if i not in done}
 
 
-def wait_alive(R):
+def alive(pidfile):
     try:
-        os.kill(int((R / "wait.pid").read_text()), 0)
+        os.kill(int(pidfile.read_text()), 0)
         return True
     except (OSError, ValueError):
         return False
+
+
+def wait_alive(R):
+    return alive(R / "wait.pid")
 
 
 def die(msg, code=1):
@@ -98,7 +155,19 @@ def die(msg, code=1):
 
 
 # ---------- send ----------
-def send(R, p, w, code):
+def clear(p, w, a):
+    sid = session(a)
+    herdr("agent", "prompt", w, "/clear")
+    end = time.time() + SEND_WAIT
+    while time.time() < end:
+        a = agents(p).get(w) or {}
+        if session(a) != sid:
+            return a
+        time.sleep(min(POLL, 1))
+    die(f"ERROR {w} did not take /clear (session id unchanged): read its pane")
+
+
+def send(R, p, w, code, keep=False):
     w = f"{p}-{w}" if re.fullmatch(r"w\d+", w) else w
     if not CODE.match(code):
         die(f"ERROR bad ticket code {code!r}")
@@ -112,6 +181,13 @@ def send(R, p, w, code):
         die(f"ERROR no worker {w} in herdr")
     if a.get("agent_status") not in ("idle", "done"):
         die(f"ERROR {w} is {a.get('agent_status')}: send a brief only to an idle worker")
+    c = ctx(session(a))
+    if c and keep and (c[0] > CTX_KEEP or c[1] > CACHE_TTL):
+        print(f"CLEARED {w} despite --keep: context {k(c[0])}, idle {int(c[1] // 60)} min "
+              f"(limit {k(CTX_KEEP)}, 60 min); the brief must carry the task")
+        keep = False
+    if c and not keep:
+        a = clear(p, w, a)
     seq0 = a.get("state_change_seq")
     text = (f"Read {brief} and do ticket {code}. When you stop, write {rep}: first line '{code} DONE', "
             f"'{code} FAIL' or '{code} BLOCKED', then at most 5 lines.")
@@ -205,6 +281,58 @@ def wait(R, p):
             pidf.unlink()
 
 
+# ---------- status / handoff ----------
+def status(R, p):
+    s, ag = seen(R), agents(p)
+    for code, w in sent(R):
+        rep = report(R, code)
+        st = (lines(rep) or ["(empty report)"])[0][:120] if rep.exists() else "open"
+        print(f"{code} {w}: {st}{' (dropped)' if f'done:{code}' in s and not rep.exists() else ''}")
+    for w, a in sorted(ag.items()):
+        c = ctx(session(a))
+        print(f"{w} {a.get('agent_status')}: " + (f"context {k(c[0])}, idle {int(c[1] // 60)} min" if c else "fresh"))
+    return 0
+
+
+def handoff(R, f):
+    if not Path(f).is_file() or "Worker model:" not in Path(f).read_text():
+        die(f"ERROR write the handoff file {f} first (with the line 'Worker model: <M>')")
+    try:
+        os.kill(int((R / "wait.pid").read_text()), 15)  # its events stay unseen: the next session's wait gets them
+    except (OSError, ValueError):
+        pass
+    pane = os.environ.get("HERDR_PANE_ID", "")
+    log = open(R / "handoff.log", "a")
+    c = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_selfclear", pane], stdout=log, stderr=log,
+                         stdin=subprocess.DEVNULL, start_new_session=True)  # outlives this session's /clear
+    (R / "handoff.pid").write_text(str(c.pid))
+    die(f"HANDOFF armed: end your turn now. When this pane is idle it gets /clear, then '{RESUME}'.", 0)
+
+
+def selfclear(R, pane):
+    def get():
+        return herdr("pane", "get", pane).get("result", {}).get("pane") or {}
+    try:
+        end, calm = time.time() + 600, 0
+        while calm < 2:  # idle on two polls in a row: the turn has ended
+            if time.time() > end:
+                die(f"{time.ctime()} ERROR pane {pane} did not go idle in 10 min: no /clear sent")
+            calm = calm + 1 if get().get("agent_status") in ("idle", "done") else 0
+            time.sleep(POLL)
+        sid = session(get())
+        herdr("agent", "prompt", pane, "/clear")
+        end = time.time() + 60
+        while session(get()) == sid:
+            if time.time() > end:
+                die(f"{time.ctime()} ERROR pane {pane} kept session {sid} after /clear: no resume sent")
+            time.sleep(min(POLL, 1))
+        herdr("agent", "prompt", pane, RESUME)
+        print(f"{time.ctime()} handoff done: {sid} -> {session(get())}")
+        return 0
+    finally:
+        (R / "handoff.pid").unlink(missing_ok=True)
+
+
 # ---------- items ----------
 def item(R, a):
     f = R / "items"
@@ -234,8 +362,8 @@ def guard():
     if hook.get("stop_hook_active") or os.environ.get("HERDR_ENV") != "1" or not p:
         return 0
     R = run_dir(p)
-    if not R.is_dir() or wait_alive(R):
-        return 0  # not an orchestrator (normal sessions and workers stop here), or a wait runs
+    if not R.is_dir() or wait_alive(R) or alive(R / "handoff.pid"):
+        return 0  # not an orchestrator (normal sessions and workers stop here), or a wait or a handoff runs
     t, it = open_tickets(R), open_items(R)
     if not t and not it:
         return 0
@@ -259,15 +387,29 @@ def main(argv):
         die("ERROR not inside Herdr (no HERDR_PANE_ID)")
     R = run_dir(p)
     R.mkdir(parents=True, exist_ok=True)
-    if argv[:1] == ["send"] and len(argv) == 3:
-        return send(R, p, argv[1], argv[2])
+    if argv[:1] == ["_selfclear"] and len(argv) == 2:
+        return selfclear(R, argv[1])
+    if argv[:1] == ["handoff"] and len(argv) == 2:
+        return handoff(R, argv[1])
+    if argv[:1] == ["send"] and len(argv) in (3, 4) and argv[3:] in ([], ["--keep"]):
+        try:
+            return send(R, p, argv[1], argv[2], keep=len(argv) == 4)
+        finally:
+            orch_ctx()
+    if argv == ["status"]:
+        status(R, p)
+        orch_ctx()
+        return 0
     if argv[:1] == ["drop"] and len(argv) == 2:
         if argv[1] not in open_tickets(R):
             die(f"ERROR {argv[1]} is not an open ticket")
         mark(R, [f"done:{argv[1]}"])
         die(f"DROPPED {argv[1]}", 0)
     if argv == ["wait"]:
-        return wait(R, p)
+        try:
+            return wait(R, p)
+        finally:
+            orch_ctx()
     if argv[:1] == ["item"]:
         return item(R, argv[1:])
     die(__doc__, 2)
