@@ -76,6 +76,8 @@ def ctx(sid):
             n = (j.get("compactMetadata") or {}).get("postTokens") or 0
         elif j.get("type") == "assistant" and (j.get("message") or {}).get("usage"):
             u = j["message"]["usage"]
+            # an advisor call adds its own uncached transcript copy to the top-level sum: use the last model call
+            u = ([i for i in u.get("iterations") or [] if i.get("type") == "message"] or [u])[-1]
             n = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
         else:
             continue

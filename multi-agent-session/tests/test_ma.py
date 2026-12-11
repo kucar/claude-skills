@@ -41,9 +41,15 @@ class MA(unittest.TestCase):
             "agent": "claude", "agent_status": status, "name": f"{P}-{w}", "pane_id": f"t:p{w}", "state_change_seq": 1,
             "label": label, "agent_session": {"value": f"sid-{w}"}}))
 
-    def log(self, sid, tokens, age=0, compact_to=None):  # a Claude session log whose last call carried `tokens`
+    def log(self, sid, tokens, age=0, compact_to=None, advisor=False):  # a Claude session log whose last call carried `tokens`
         f = self.projects / f"{sid}.jsonl"
-        rows = [{"type": "assistant", "message": {"usage": {"input_tokens": 5, "cache_read_input_tokens": tokens - 5}}}]
+        u = {"input_tokens": 5, "cache_read_input_tokens": tokens - 5}
+        if advisor:  # an advisor call: the top-level sum also counts the advisor's uncached copy of the transcript
+            u = {"input_tokens": tokens + 4, "cache_read_input_tokens": tokens - 4, "iterations": [
+                {"type": "message", "input_tokens": 2, "cache_read_input_tokens": tokens - 4},
+                {"type": "advisor_message", "input_tokens": tokens},
+                {"type": "message", "input_tokens": 2, "cache_read_input_tokens": tokens - 2}]}
+        rows = [{"type": "assistant", "message": {"usage": u}}]
         if compact_to is not None:
             rows.append({"type": "system", "subtype": "compact_boundary", "compactMetadata": {"postTokens": compact_to}})
         f.write_text("not json\n" + "".join(json.dumps(r) + "\n" for r in rows))
@@ -297,6 +303,8 @@ class MA(unittest.TestCase):
         (self.R / "report-T1.md").write_text("T1 DONE\n")
         self.log("sid-orch", 90_000)
         self.assertEqual(self.ma("wait")[0].splitlines(), [f"REPORT {P}-w1 (T1): T1 DONE", "ORCH-CTX 90k"])
+        self.log("sid-orch", 90_000, advisor=True)  # an advisor call does not double the context
+        self.assertEqual(self.ma("wait")[0].splitlines()[-1], "ORCH-CTX 90k")
         self.log("sid-orch", 160_000)
         out = self.ma("wait")[0].splitlines()
         self.assertEqual(out[0], "NOTHING-OPEN: no open ticket or item")
