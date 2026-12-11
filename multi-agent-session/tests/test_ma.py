@@ -268,7 +268,9 @@ class MA(unittest.TestCase):
         self.agent("w1", "idle")
         self.log("sid-w1", 60_000)
         (self.R / f"brief-{P}-w1-T2.md").write_text("x")
-        self.assertEqual(self.ma("send", "w1", "T2")[0], f"SENT T2 to {P}-w1")
+        self.assertEqual(self.ma("send", "w1", "T2")[0].splitlines(),
+                         [f"CLEARED {P}-w1 (context 60k) before T2; `send … --keep` continues its last ticket",
+                          f"SENT T2 to {P}-w1"])
         self.assertEqual(prompts()[-2], "/clear")
         self.agent("w1", "idle")
         self.log("sid-w1", 60_000)
@@ -302,6 +304,11 @@ class MA(unittest.TestCase):
         self.log("sid-w1", 42_000)
         out = self.ma("status")[0].splitlines()
         self.assertEqual(out[0], f"T1 {P}-w1: T1 DONE")
+        self.ticket("T2", "w2")
+        (self.R / "report-T2.md").write_text("T2 FAIL\n")  # came in after the last wait: the next wait delivers it
+        out = self.ma("status")[0].splitlines()
+        self.assertEqual(out[1], f"T2 {P}-w2: NEW T2 FAIL")
+        out.pop(1)
         self.assertEqual(out[1], f"{P}-w1 idle: context 42k, idle 0 min")
         self.assertEqual(out[2], f"{P}-w2 idle: fresh")
 
@@ -331,6 +338,9 @@ class MA(unittest.TestCase):
         self.assertEqual((self.F / "prompts.log").read_text().splitlines(),
                          ["t:p1\t/clear", "t:p1\tmulti agent session"])
         self.assertEqual(json.loads(self.ma("guard")[0])["decision"], "block", "handoff over: T1 needs a wait again")
+        self.orchestrator("working")
+        self.ma("handoff", str(hf))
+        self.assertIn("already runs", self.ma("handoff", str(hf))[0])
 
 
 if __name__ == "__main__":

@@ -86,7 +86,7 @@ herdr agent start "$P-w3" --kind claude --pane "$P3" -- --model "$M" "${WS[@]}"
 
 1. Read `$H/orchestrator-$P.md` (it gives `M` and the worker list), then delete it.
 2. If core workers `w1`–`w3` are missing, start them again before the next brief (see "Start missing workers").
-3. `$MA status` and `$MA item list`: tickets with a report line came in during the handover, so act on them; open tickets and items continue. Arm `$MA wait` before you stop.
+3. `$MA status` and `$MA item list`: the handoff file says what the last session left to do; open tickets and items continue. A `NEW` report came in during the handover: the next `$MA wait` delivers it at once. Arm `$MA wait` before you stop.
 4. Tell the user in one line what you continue with, the worker model, and the previous session ID from the file.
 
 ## Start missing workers
@@ -189,6 +189,7 @@ from each session log (herdr gives the session ID), so never prompt `/context` a
   `HANDOFF-NOW` (above 150k, `MA_CTX_ORCH`; auto-compaction fires at ~167k and loses detail) means: hand over at once,
   also with tickets open (the workers go on):
   1. Write `$H/orchestrator-$P.md` as in Reset step 3 (goal, decisions, open tickets and items, `Worker model: <M>`, `Previous session: …`).
+     Events printed in the same output as `HANDOFF-NOW` (a `REPORT`, a `BLOCKED`) are marked seen: act on them first, or write them in the file.
   2. `$MA handoff "$H/orchestrator-$P.md"`. It stops your wait; when your turn has ended it types `/clear`, then `multi agent session` into this pane (owner decision 2026-12-11, tursu-studios DECISIONS).
   3. End your turn. Do not arm a wait (the Stop guard lets you stop while the handoff runs). The new session does Resume.
 - **Task done:** when the user's task is done and reported, run **Reset** (it ends with the same handoff).

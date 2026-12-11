@@ -27,7 +27,7 @@ CTX_KEEP = int(os.environ.get("MA_CTX_KEEP", 120_000))   # --keep refused above 
 CTX_ORCH = int(os.environ.get("MA_CTX_ORCH", 150_000))   # orchestrator hands over above this (auto-compact fires ~167k)
 CACHE_TTL = 3600                                         # prompt cache expires: an older context is re-sent uncached
 PROJECTS = Path(os.environ.get("MA_PROJECTS", Path.home() / ".claude/projects"))
-RESUME = "multi agent session"
+RESUME = os.environ.get("MA_RESUME", "multi agent session")  # a probe test sets a harmless prompt
 CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -97,7 +97,8 @@ def orch_ctx():
         return
     print(f"ORCH-CTX {k(c[0])}" if c[0] <= CTX_ORCH else
           f"HANDOFF-NOW: your context is {k(c[0])} (limit {k(CTX_ORCH)}): write the handoff file, run "
-          f"`{Path(__file__).resolve()} handoff <file>`, end your turn")
+          f"`{Path(__file__).resolve()} handoff <file>`, end your turn. Read the skill's section "
+          f"'Context: when to hand over' again first")
 
 
 def lines(f):
@@ -188,6 +189,7 @@ def send(R, p, w, code, keep=False):
         keep = False
     if c and not keep:
         a = clear(p, w, a)
+        print(f"CLEARED {w} (context {k(c[0])}) before {code}; `send … --keep` continues its last ticket")
     seq0 = a.get("state_change_seq")
     text = (f"Read {brief} and do ticket {code}. When you stop, write {rep}: first line '{code} DONE', "
             f"'{code} FAIL' or '{code} BLOCKED', then at most 5 lines.")
@@ -287,7 +289,8 @@ def status(R, p):
     for code, w in sent(R):
         rep = report(R, code)
         st = (lines(rep) or ["(empty report)"])[0][:120] if rep.exists() else "open"
-        print(f"{code} {w}: {st}{' (dropped)' if f'done:{code}' in s and not rep.exists() else ''}")
+        new = rep.exists() and f"done:{code}" not in s  # the next wait delivers it
+        print(f"{code} {w}: {'NEW ' if new else ''}{st}{' (dropped)' if f'done:{code}' in s and not rep.exists() else ''}")
     for w, a in sorted(ag.items()):
         c = ctx(session(a))
         print(f"{w} {a.get('agent_status')}: " + (f"context {k(c[0])}, idle {int(c[1] // 60)} min" if c else "fresh"))
@@ -295,6 +298,8 @@ def status(R, p):
 
 
 def handoff(R, f):
+    if alive(R / "handoff.pid"):
+        die("ERROR a handoff already runs: end your turn")
     if not Path(f).is_file() or "Worker model:" not in Path(f).read_text():
         die(f"ERROR write the handoff file {f} first (with the line 'Worker model: <M>')")
     try:
@@ -312,23 +317,39 @@ def handoff(R, f):
 def selfclear(R, pane):
     def get():
         return herdr("pane", "get", pane).get("result", {}).get("pane") or {}
+
+    def fail(why):  # start a turn, so the session (and its Stop guard) re-arms the wait: never a silent dead run
+        herdr("agent", "prompt", pane, f"ma.py handoff failed: {why}. Read the handoff file, run `ma.py status`, "
+                                       "arm `ma.py wait` (run_in_background) for the open tickets.")
+        die(f"{time.ctime()} ERROR {why}")
     try:
         end, calm = time.time() + 600, 0
         while calm < 2:  # idle on two polls in a row: the turn has ended
             if time.time() > end:
-                die(f"{time.ctime()} ERROR pane {pane} did not go idle in 10 min: no /clear sent")
+                fail(f"pane {pane} did not go idle in 10 min, no /clear sent")
             calm = calm + 1 if get().get("agent_status") in ("idle", "done") else 0
             time.sleep(POLL)
         sid = session(get())
-        herdr("agent", "prompt", pane, "/clear")
-        end = time.time() + 60
-        while session(get()) == sid:
-            if time.time() > end:
-                die(f"{time.ctime()} ERROR pane {pane} kept session {sid} after /clear: no resume sent")
-            time.sleep(min(POLL, 1))
-        herdr("agent", "prompt", pane, RESUME)
-        print(f"{time.ctime()} handoff done: {sid} -> {session(get())}")
-        return 0
+        for _ in range(2):  # herdr can lose a prompt: check, send once more
+            herdr("agent", "prompt", pane, "/clear")
+            end = time.time() + SEND_WAIT
+            while session(get()) == sid and time.time() < end:
+                time.sleep(min(POLL, 1))
+            if session(get()) != sid:
+                break
+        else:
+            fail(f"pane {pane} kept session {sid} after 2 /clear prompts, no resume sent")
+        for _ in range(2):
+            seq = get().get("state_change_seq")
+            herdr("agent", "prompt", pane, RESUME)
+            end = time.time() + SEND_WAIT
+            while time.time() < end:
+                g = get()
+                if g.get("agent_status") in ("working", "blocked") or g.get("state_change_seq") != seq:
+                    print(f"{time.ctime()} handoff done: {sid} -> {session(g)}")
+                    return 0
+                time.sleep(min(POLL, 1))
+        fail(f"pane {pane} did not start '{RESUME}' after 2 prompts")
     finally:
         (R / "handoff.pid").unlink(missing_ok=True)
 
