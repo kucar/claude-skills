@@ -24,7 +24,9 @@ QUIET = float(os.environ.get("MA_QUIET", 2700))      # nothing changed this long
 LIMIT = float(os.environ.get("MA_MAX", 10800))       # hard limit of one wait
 SEND_WAIT = float(os.environ.get("MA_SEND_WAIT", 20))
 CTX_KEEP = int(os.environ.get("MA_CTX_KEEP", 120_000))   # --keep refused above this: the worker gets /clear
-CTX_ORCH = int(os.environ.get("MA_CTX_ORCH", 150_000))   # orchestrator hands over above this (auto-compact fires ~167k)
+CTX_SOFT = int(os.environ.get("MA_CTX_SOFT", 300_000))   # orchestrator: finish the current task, then hand over
+CTX_ORCH = int(os.environ.get("MA_CTX_ORCH", 340_000))   # orchestrator hands over at once (auto-compact 440k window fires ~370k;
+                                                           # owner 2026-12-12: an orchestrator hands over, never compacts)
 CACHE_TTL = 3600                                         # prompt cache expires: an older context is re-sent uncached
 PROJECTS = Path(os.environ.get("MA_PROJECTS", Path.home() / ".claude/projects"))
 RESUME = os.environ.get("MA_RESUME", "multi agent session")  # a probe test sets a harmless prompt
@@ -97,10 +99,12 @@ def orch_ctx():
         return
     if not c:
         return
-    print(f"ORCH-CTX {k(c[0])}" if c[0] <= CTX_ORCH else
-          f"HANDOFF-NOW: your context is {k(c[0])} (limit {k(CTX_ORCH)}): write the handoff file, run "
-          f"`{Path(__file__).resolve()} handoff <file>`, end your turn. Read the skill's section "
-          f"'Context: when to hand over' again first")
+    how = (f"write the handoff file, run `{Path(__file__).resolve()} handoff <file>`, end your turn. "
+           f"Read the skill's section 'Context: when to hand over' again first")
+    print(f"ORCH-CTX {k(c[0])}" if c[0] <= CTX_SOFT else
+          f"FINISH-THEN-HANDOFF: your context is {k(c[0])} (soft limit {k(CTX_SOFT)}, hard {k(CTX_ORCH)}): finish the "
+          f"task you are on only if it ends soon, start no new one, then {how}" if c[0] <= CTX_ORCH else
+          f"HANDOFF-NOW: your context is {k(c[0])} (limit {k(CTX_ORCH)}): {how}")
 
 
 def lines(f):

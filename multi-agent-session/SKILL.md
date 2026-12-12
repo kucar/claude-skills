@@ -186,7 +186,10 @@ from each session log (herdr gives the session ID), so never prompt `/context` a
   `--keep` only when the brief continues the worker's last ticket (a fix round, a follow-up). `send` still clears above
   120k (`MA_CTX_KEEP`) or after 1 h idle (the prompt cache expired) and prints `CLEARED … despite --keep`.
 - **You: read the last line of each `$MA wait`, `send` and `status`.** `ORCH-CTX 124k` is your size.
-  `HANDOFF-NOW` (above 150k, `MA_CTX_ORCH`; auto-compaction fires at ~167k and loses detail) means: hand over at once,
+  You never compact: you hand over (owner 2026-12-12; auto-compaction fires at ~370k and loses detail).
+  `FINISH-THEN-HANDOFF` (above 300k, `MA_CTX_SOFT`) means: finish the task you are on only if it ends soon, start no new
+  ticket or long read, keep outputs short, then hand over as below.
+  `HANDOFF-NOW` (above 340k, `MA_CTX_ORCH`) means: hand over at once,
   also with tickets open (the workers go on):
   1. Write `$H/orchestrator-$P.md` as in Reset step 3 (goal, decisions, open tickets and items, `Worker model: <M>`, `Previous session: …`).
      Events printed in the same output as `HANDOFF-NOW` (a `REPORT`, a `BLOCKED`) are marked seen: act on them first, or write them in the file.

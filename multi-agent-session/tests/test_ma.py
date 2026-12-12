@@ -23,7 +23,7 @@ class MA(unittest.TestCase):
         self.env = {**os.environ, "HERDR": str(fh), "FAKE": str(self.F), "MA_DIR": str(self.R), "HERDR_ENV": "1",
                     "HERDR_PANE_ID": "t:p1", "MA_POLL": "0.1", "MA_STRAY": str(STRAY), "MA_QUIET": str(QUIET),
                     "MA_MAX": "20", "MA_SEND_WAIT": "1", "MA_PROJECTS": str(d / "projects"), "CLAUDE_CODE_SESSION_ID": "",
-                    "MA_CTX_KEEP": "100000", "MA_CTX_ORCH": "150000"}
+                    "MA_CTX_KEEP": "100000", "MA_CTX_SOFT": "120000", "MA_CTX_ORCH": "150000"}
         (d / "projects/proj").mkdir(parents=True)
         self.projects = d / "projects/proj"
         for i in (1, 2, 3):
@@ -305,6 +305,9 @@ class MA(unittest.TestCase):
         self.assertEqual(self.ma("wait")[0].splitlines(), [f"REPORT {P}-w1 (T1): T1 DONE", "ORCH-CTX 90k"])
         self.log("sid-orch", 90_000, advisor=True)  # an advisor call does not double the context
         self.assertEqual(self.ma("wait")[0].splitlines()[-1], "ORCH-CTX 90k")
+        self.log("sid-orch", 130_000)
+        self.assertTrue(self.ma("wait")[0].splitlines()[-1].startswith(
+            "FINISH-THEN-HANDOFF: your context is 130k (soft limit 120k, hard 150k)"))
         self.log("sid-orch", 160_000)
         out = self.ma("wait")[0].splitlines()
         self.assertEqual(out[0], "NOTHING-OPEN: no open ticket or item")
