@@ -130,6 +130,17 @@ Later, start workers again as in "Start missing workers".
   (the orchestrator passes results on). A fix brief names its round (`Round: N`, the same problem counts on); from round 3
   of a technical fix it asks first for an `## Outside help` section (links + summary from the sources in tursu-studios
   `docs/help-sources.md`) in the round record (tursu-studios MDR-68).
+- **Ticket flow (tursu-studios MDR-76; studio, games, apps).** Each ticket code is a `T<NN>` from `next_id.py ticket` (its
+  `docs/ids.md` line = the plan of a small ticket). A big ticket (>200 code lines outside tests, a new package, an
+  iap/purchase/ads/consent/save/keystore/signing path) first gets `docs/plans/<date>-<slug>.md` and a plan review by a fresh
+  agent (`docs/reviews/plan/<date>-<slug>-rN.md`), landed text-only before the build. Every build brief names `Ticket: T<NN>`,
+  `Plan: <path>`, `Round: N`, and tells the worker: do not land; report the lane tip SHA. After its `REPORT DONE`, brief a
+  fresh reviewer (another worker, or an Agent-tool subagent; never the builder, never you) to review that diff and write
+  `docs/reviews/code/<date>-T<NN>-rN.md` (first lines `verdict: PASS|FAIL`, `build: <lane tip>`, `ticket:`, `plan:`,
+  `plan_review:` if big, `round:`; findings with `file:line`). The builder commits it unchanged. FAIL: fix brief to the builder
+  (`--keep`, `Round: N+1`), then a fresh review of the new tip. PASS: the builder runs `land.py queue`; `land.py` STOPs code with
+  no PASS of its tip content. Minor findings → new ticket lines. Round 5 FAIL: park the lane, name it in your next report.
+  One session without workers: superpowers `requesting-code-review` with an Agent-tool reviewer, same file.
 - **Wait only with `$MA wait`, Bash tool `run_in_background: true`. Never write your own wait loop, never use
   `herdr agent wait` for this.** It sleeps (no tokens) over every open ticket and item and exits on the first new event:
   - `REPORT <w> (<code>)` — the worker is idle AND the report exists. Only this means finished. The pane label does not
