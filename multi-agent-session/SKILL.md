@@ -28,9 +28,13 @@ WS=(); test -f ~/.claude/worker-settings.json && WS=(--settings ~/.claude/worker
 
 ## Worker model `M`
 
-- Taken from the trigger: `multi agent session sonnet` → `M=sonnet`. Use the Claude Code aliases `opus`, `sonnet`, `haiku` as is (they always pick the latest model). A full model ID is used as is. Nothing named → `M=opus`.
+- Taken from the trigger: `multi agent session sonnet` → `M=sonnet`. Use the Claude Code aliases `opus`, `sonnet`, `haiku` as is (they always pick the latest model). A full model ID is used as is. Nothing named → `M=sonnet` (tursu-studios MDR-79: workers build and test).
 - On Resume, `M` comes from the handoff file. If the user names a different model at Resume/Reset, say the workers already run on the old one; a new model needs a new session (close the workers, then Start).
 - All workers use `M`. Never start a stronger model than `M` without asking the user.
+- **Model per role (tursu-studios MDR-79).** Workers build and test: Sonnet, advisor off (`~/.claude/worker-settings.json` sets
+  `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`; only a separate session can turn the advisor off, an Agent-tool subagent always keeps it).
+  Plans, plan reviews, code reviews and debug tickets never go to a worker: you (Opus + Fable advisor) or an Agent-tool
+  subagent with `model: opus` do them.
 
 ## Know what your workers can do
 
@@ -115,6 +119,7 @@ Later, start workers again as in "Start missing workers".
 3. Write `$H/orchestrator-$P.md` (`mkdir -p "$H"` first): goal, decisions taken, open items, worker state, and these lines:
    `Worker model: <M>`
    `Previous session: <value of $CLAUDE_CODE_SESSION_ID> (full history: /resume it)`
+   `Hard stop: read ~/.claude/usage-7d.txt before each ticket or worker task; at 95 % stop all work (tursu-studios MDR-80)`
 4. `herdr agent prompt <w> "/clear"` for each core worker. Keep the panes.
 5. `$MA handoff "$H/orchestrator-$P.md"`, tell the user in one line "Handoff saved; this pane clears and resumes itself", and end your turn.
 
@@ -137,12 +142,16 @@ Later, start workers again as in "Start missing workers".
   iap/purchase/ads/consent/save/keystore/signing path) first gets `docs/plans/<date>-<slug>.md` and a plan review by a fresh
   agent (`docs/reviews/plan/<date>-<slug>-rN.md`), landed text-only before the build. Every build brief names `Ticket: T<NN>`,
   `Plan: <path>`, `Round: N`, and tells the worker: do not land; report the lane tip SHA. After its `REPORT DONE`, brief a
-  fresh reviewer (another worker, or an Agent-tool subagent; never the builder, never you) to review that diff and write
+  fresh reviewer (an Agent-tool subagent with `model: opus`, MDR-79; never the builder, never you) to review that diff and write
   `docs/reviews/code/<date>-T<NN>-rN.md` (first lines `verdict: PASS|FAIL`, `build: <lane tip>`, `ticket:`, `plan:`,
   `plan_review:` if big, `round:`; findings with `file:line`). The builder commits it unchanged. FAIL: fix brief to the builder
   (`--keep`, `Round: N+1`), then a fresh review of the new tip. PASS: the builder runs `land.py queue`; `land.py` STOPs code with
   no PASS of its tip content. Minor findings → new ticket lines. Round 5 FAIL: park the lane, name it in your next report.
   One session without workers: superpowers `requesting-code-review` with an Agent-tool reviewer, same file.
+- **95 % weekly usage = hard stop (tursu-studios MDR-80, owner 2026-12-14).** Before each new ticket or worker task read
+  `~/.claude/usage-7d.txt` (`<percent> <epoch>`, account-wide, written by the status line). At 95 % or more: send no new
+  ticket or task, tell each working worker to stop and report, close the workers as in Reset, save the handoff, send ONE report
+  to the hub, then stay idle until the owner says go.
 - **Wait only with `$MA wait`, Bash tool `run_in_background: true`. Never write your own wait loop, never use
   `herdr agent wait` for this.** It sleeps (no tokens) over every open ticket and item and exits on the first new event:
   - `REPORT <w> (<code>)` — the worker is idle AND the report exists. Only this means finished. The pane label does not
