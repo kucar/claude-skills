@@ -125,7 +125,9 @@ Later, start workers again as in "Start missing workers".
   `$MA send <w> <code>`. It gives the worker `/clear` first, refuses a used code, checks the worker started (sends once
   more if not), and tells the worker to write `$R/report-<code>.md` (first line `<code> DONE|FAIL|BLOCKED`, then ≤5
   lines). Send only to an `idle`/`done` worker. `--keep`: the brief continues the worker's last ticket (see "Context").
-- Worker rules (put them in every brief): every background command has a time limit (`timeout`, `--timeout`, bounded loop);
+- Worker rules (put them in every brief): every background command has a time limit (`timeout`, `--timeout`, bounded loop;
+  a test suite or build: tursu-studios `tools/run/limit.sh <sec> <cmd>`, which stops the whole process group, never a bare
+  `perl -e 'alarm ...'`, which leaves flutter_tester children running, tursu-studios T28);
   waiting on hardware or the owner → write the report with `BLOCKED <what>` and end the turn; never wait on another worker
   (the orchestrator passes results on). A fix brief names its round (`Round: N`, the same problem counts on); from round 3
   of a technical fix it asks first for an `## Outside help` section (links + summary from the sources in tursu-studios
