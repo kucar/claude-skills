@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERDR = os.environ.get("HERDR", "herdr")
 POLL = float(os.environ.get("MA_POLL", 15))
-STRAY = float(os.environ.get("MA_STRAY", 1200))      # idle + background task this long, no report = stray
+STRAY = float(os.environ.get("MA_STRAY", 2700))      # idle + background task this long, no report = stray (a suite lock wait is long)
 QUIET = float(os.environ.get("MA_QUIET", 2700))      # nothing changed this long = NO-PROGRESS
 LIMIT = float(os.environ.get("MA_MAX", 10800))       # hard limit of one wait
 SEND_WAIT = float(os.environ.get("MA_SEND_WAIT", 20))

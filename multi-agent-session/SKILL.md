@@ -33,8 +33,9 @@ WS=(); test -f ~/.claude/worker-settings.json && WS=(--settings ~/.claude/worker
 - All workers use `M`. Never start a stronger model than `M` without asking the user.
 - **Model per role (tursu-studios MDR-79).** Workers build and test: Sonnet, advisor off (`~/.claude/worker-settings.json` sets
   `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`; only a separate session can turn the advisor off, an Agent-tool subagent always keeps it).
-  Plans, plan reviews, code reviews and debug tickets never go to a worker: you (Opus + Fable advisor) or an Agent-tool
-  subagent with `model: opus` do them.
+  Plans, plan reviews, code reviews and debug tickets never go to a worker. Plans, plan reviews, debug and reviews of big
+  tickets: you (Opus + Fable advisor) or an Agent-tool subagent with `model: opus`. A code review of a small ticket: a
+  separate Opus session with no advisor (see "Ticket flow").
 
 ## Know what your workers can do
 
@@ -131,8 +132,12 @@ Later, start workers again as in "Start missing workers".
   more if not), and tells the worker to write `$R/report-<code>.md` (first line `<code> DONE|FAIL|BLOCKED`, then ≤5
   lines). Send only to an `idle`/`done` worker. `--keep`: the brief continues the worker's last ticket (see "Context").
 - Worker rules (put them in every brief): every background command has a time limit (`timeout`, `--timeout`, bounded loop;
-  a test suite or build: tursu-studios `tools/run/limit.sh <sec> <cmd>`, which stops the whole process group, never a bare
+  a test or build: tursu-studios `tools/run/limit.sh <sec> <cmd>`, which stops the whole process group, never a bare
   `perl -e 'alarm ...'`, which leaves flutter_tester children running, tursu-studios T28);
+  run only the tests for your change (the full suite runs once, in `land.py queue`); if you need a full suite before the
+  land, run it only as tursu-studios `python3 tools/land/suite.py <sec> <cmd>` (MDR-82: one suite at a time on this Mac);
+  `land.py`, `verify.py` and `suite.py` take that lock and have their own time limit: no `limit.sh` or `perl alarm` around
+  them (it would count the wait); `waits for the suite lock` means wait, not an error; no own sleep loop;
   waiting on hardware or the owner → write the report with `BLOCKED <what>` and end the turn; never wait on another worker
   (the orchestrator passes results on). A fix brief names its round (`Round: N`, the same problem counts on); from round 3
   of a technical fix it asks first for an `## Outside help` section (links + summary from the sources in tursu-studios
@@ -141,13 +146,21 @@ Later, start workers again as in "Start missing workers".
   `docs/ids.md` line = the plan of a small ticket). A big ticket (>200 code lines outside tests, a new package, an
   iap/purchase/ads/consent/save/keystore/signing path) first gets `docs/plans/<date>-<slug>.md` and a plan review by a fresh
   agent (`docs/reviews/plan/<date>-<slug>-rN.md`), landed text-only before the build. Every build brief names `Ticket: T<NN>`,
-  `Plan: <path>`, `Round: N`, and tells the worker: do not land; report the lane tip SHA. After its `REPORT DONE`, brief a
-  fresh reviewer (an Agent-tool subagent with `model: opus`, MDR-79; never the builder, never you) to review that diff and write
-  `docs/reviews/code/<date>-T<NN>-rN.md` (first lines `verdict: PASS|FAIL`, `build: <lane tip>`, `ticket:`, `plan:`,
-  `plan_review:` if big, `round:`; findings with `file:line`). The builder commits it unchanged. FAIL: fix brief to the builder
-  (`--keep`, `Round: N+1`), then a fresh review of the new tip. PASS: the builder runs `land.py queue`; `land.py` STOPs code with
+  `Plan: <path>`, `Round: N`, and tells the worker: do not land; report the lane tip SHA. After its `REPORT DONE`, a fresh
+  reviewer (never the builder, never you) reviews that diff; its answer is `docs/reviews/code/<date>-T<NN>-rN.md`
+  (first lines `verdict: PASS|FAIL`, `build: <lane tip>`, `ticket:`, `plan:`,
+  `plan_review:` if big, `round:`; findings with `file:line`). The builder commits it unchanged.
+  Big ticket: an Agent-tool subagent with `model: opus` (it has the advisor) writes the file. Small ticket: no advisor
+  (tursu-studios MDR-79); give the brief and the diff on stdin, run it in the lane, and save the answer unchanged as the file
+  (no `~/.claude/worker-settings.json`: use the subagent):
+  `{ cat $R/review-<code>.md; git diff <base>..<tip>; } | <tursu-studios>/tools/run/limit.sh 1800 claude -p --model opus --settings ~/.claude/worker-settings.json --tools "Read,Grep,Glob" --strict-mcp-config > <review file>`.
+  Round 2 and later (MDR-83): still a fresh reviewer, but give it the fix diff (last reviewed SHA to the new tip), the open
+  findings and the last review file, not the full task. `build:` is the new tip and a PASS covers the whole lane: the file
+  says that round 1 covered the rest; the reviewer reads more of the lane when the fix touches shared code.
+  FAIL: fix brief to the builder (`--keep`, `Round: N+1`), then a fresh review of the new tip. PASS: the builder runs
+  `land.py queue` (the full suite runs there); `land.py` STOPs code with
   no PASS of its tip content. Minor findings → new ticket lines. Round 5 FAIL: park the lane, name it in your next report.
-  One session without workers: superpowers `requesting-code-review` with an Agent-tool reviewer, same file.
+  One session without workers: superpowers `requesting-code-review` with an Agent-tool reviewer (a small ticket: the command above), same file.
 - **95 % weekly usage = hard stop (tursu-studios MDR-80, owner 2026-12-14).** Before each new ticket or worker task read
   `~/.claude/usage-7d.txt` (`<percent> <epoch>`, account-wide, written by the status line). At 95 % or more: send no new
   ticket or task, tell each working worker to stop and report, close the workers as in Reset, save the handoff, send ONE report
@@ -159,7 +172,8 @@ Later, start workers again as in "Start missing workers".
   - `BLOCKED` — a permission prompt or question dialog. `UNKNOWN`, `GONE`, `ERROR` — read the pane.
   - `IDLE-NO-REPORT` — the turn ended without a report (a question in text, a stale brief): read and answer. A ticket
     that will get no report (you resend it under a new code, the worker is gone): `$MA drop <code>`, or it stays open.
-  - `STRAY-BG` — idle with a background task for 20 min and no report: read the pane, stop the task or tell the owner.
+  - `STRAY-BG` — idle with a background task for 45 min and no report: read the pane, stop the task or tell the owner.
+    A pane that shows `waits for the suite lock` is not stuck (also on `NO-PROGRESS`): do nothing, arm again.
   - `OVERDUE` — an open item is due (below).
   - `NO-PROGRESS` — nothing changed for 45 min (hard limit 3 h): read the panes, act, arm again.
   An event wakes you once; the next wait does not repeat it. After each wake: act, then arm `$MA wait` again while work is

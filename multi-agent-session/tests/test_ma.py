@@ -137,7 +137,14 @@ class MA(unittest.TestCase):
         self.assertTrue(out.startswith("NO-PROGRESS"), out)
         self.assertGreaterEqual(dt, QUIET - 0.2)
 
-    def test_stray_age_survives_rearm(self):  # a wait stopped early does not reset the 20-min clock
+    def test_stray_wins_a_tie_with_quiet(self):  # the defaults are equal (2700 s): STRAY-BG must still fire
+        self.env["MA_STRAY"] = str(QUIET)
+        self.agent("w2", "idle", "🟡 BG 1")
+        self.ticket("T2", "w2")
+        out, _, _ = self.ma("wait")
+        self.assertTrue(out.startswith(f"STRAY-BG {P}-w2"), out)
+
+    def test_stray_age_survives_rearm(self):  # a wait stopped early does not reset the stray clock
         self.agent("w2", "idle", "🟡 BG 1")
         self.ticket("T2", "w2")
         self.ticket("T1", "w1")
