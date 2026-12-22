@@ -43,7 +43,7 @@ Brief size, task choice and how hard you check depend on `M`:
 
 | `M` | Give it | Brief | Check |
 |---|---|---|---|
-| Opus | Design, debugging, multi-file refactors, reviews, unclear problems | Goal + constraints; it can plan | Normal |
+| Opus | Design, debugging, multi-file refactors, unclear problems | Goal + constraints; it can plan | Normal |
 | Sonnet | Most normal coding: features, fixes, tests in a known area | Goal, files, steps for the hard part | Normal; you take the hard design calls |
 | Haiku | Small mechanical work: search, rename, simple edits, run tests, collect facts | Exact files, exact steps, exact "done" | Strict; re-run its tests yourself |
 
@@ -157,7 +157,7 @@ Later, start workers again as in "Start missing workers".
   `{ cat $R/review-<code>.md; git diff <base>..<tip>; } | <tursu-studios>/tools/run/limit.sh 1800 claude -p --model opus --settings ~/.claude/worker-settings.json --tools "Read,Grep,Glob" --strict-mcp-config > <review file>`.
   Round 2 and later (MDR-83): still a fresh reviewer, but give it the fix diff (last reviewed SHA to the new tip), the open
   findings and the last review file, not the full task. `build:` is the new tip and a PASS covers the whole lane: the file
-  says that round 1 covered the rest; the reviewer reads more of the lane when the fix touches shared code.
+  says that the earlier rounds covered the rest; the reviewer reads more of the lane when the fix touches shared code.
   FAIL: fix brief to the builder (`--keep`, `Round: N+1`), then a fresh review of the new tip. PASS: the builder runs
   `land.py queue` (the full suite runs there); `land.py` STOPs code with
   no PASS of its tip content. Minor findings → new ticket lines. Round 5 FAIL: park the lane, name it in your next report.
