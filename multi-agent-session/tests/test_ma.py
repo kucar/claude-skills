@@ -239,6 +239,27 @@ class MA(unittest.TestCase):
         self.assertEqual(self.ma("item", "list")[0], "")
 
     # --- Stop guard (E, H) ---
+    def test_stop_guard_context_limit(self):
+        self.log("sid-big", 160000)
+        self.log("sid-ok", 140000)
+        big = '{"session_id": "sid-big"}'
+        out = json.loads(self.ma("guard", stdin=big)[0])
+        self.assertEqual(out["decision"], "block", "over the hard limit: no open work needed")
+        self.assertIn("HANDOFF-NOW: your context is 160k", out["reason"])
+        self.assertEqual(self.ma("guard", stdin='{"session_id": "sid-ok"}')[0], "")
+        self.assertEqual(self.ma("guard", stdin='{"session_id": "sid-big", "stop_hook_active": true}')[0], "")
+        self.assertEqual(self.ma("guard", stdin=big, env={"MA_DIR": str(self.R / "none")})[0], "")  # not an orchestrator
+        w = subprocess.Popen(["sleep", "30"])  # a running wait does not excuse the size
+        self.procs.append(w)
+        (self.R / "wait.pid").write_text(str(w.pid))
+        self.assertIn("HANDOFF-NOW", self.ma("guard", stdin=big)[0])
+        (self.R / "handoff.pid").write_text(str(w.pid))
+        self.assertEqual(self.ma("guard", stdin=big)[0], "", "the handoff runs: the stop is allowed")
+        (self.R / "handoff.pid").unlink()
+        for i in (1, 2, 3):
+            (self.F / "agents" / f"{P}-w{i}.json").unlink()
+        self.assertEqual(self.ma("guard", stdin=big)[0], "", "workers closed: the session is over")
+
     def test_stop_guard(self):
         self.agent("w1", "blocked")  # E replay: w1 on an owner prompt, w2/w3 working, no wait armed
         for i in (1, 2, 3):

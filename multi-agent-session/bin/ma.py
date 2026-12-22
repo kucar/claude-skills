@@ -25,7 +25,7 @@ LIMIT = float(os.environ.get("MA_MAX", 10800))       # hard limit of one wait
 SEND_WAIT = float(os.environ.get("MA_SEND_WAIT", 20))
 CTX_KEEP = int(os.environ.get("MA_CTX_KEEP", 120_000))   # --keep refused above this: the worker gets /clear
 CTX_SOFT = int(os.environ.get("MA_CTX_SOFT", 300_000))   # orchestrator: finish the current task, then hand over
-CTX_ORCH = int(os.environ.get("MA_CTX_ORCH", 340_000))   # orchestrator hands over at once (auto-compact 440k window fires ~370k;
+CTX_ORCH = int(os.environ.get("MA_CTX_ORCH", 340_000))   # orchestrator hands over at once (auto-compact 440k window fires ~407k;
                                                            # owner 2026-12-12: an orchestrator hands over, never compacts)
 CACHE_TTL = 3600                                         # prompt cache expires: an older context is re-sent uncached
 PROJECTS = Path(os.environ.get("MA_PROJECTS", Path.home() / ".claude/projects"))
@@ -99,12 +99,16 @@ def orch_ctx():
         return
     if not c:
         return
+    print(ctx_msg(c[0]))
+
+
+def ctx_msg(n):
     how = (f"write the handoff file, run `{Path(__file__).resolve()} handoff <file>`, end your turn. "
            f"Read the skill's section 'Context: when to hand over' again first")
-    print(f"ORCH-CTX {k(c[0])}" if c[0] <= CTX_SOFT else
-          f"FINISH-THEN-HANDOFF: your context is {k(c[0])} (soft limit {k(CTX_SOFT)}, hard {k(CTX_ORCH)}): finish the "
-          f"task you are on only if it ends soon, start no new one, then {how}" if c[0] <= CTX_ORCH else
-          f"HANDOFF-NOW: your context is {k(c[0])} (limit {k(CTX_ORCH)}): {how}")
+    return (f"ORCH-CTX {k(n)}" if n <= CTX_SOFT else
+            f"FINISH-THEN-HANDOFF: your context is {k(n)} (soft limit {k(CTX_SOFT)}, hard {k(CTX_ORCH)}): finish the "
+            f"task you are on only if it ends soon, start no new one, then {how}" if n <= CTX_ORCH else
+            f"HANDOFF-NOW: your context is {k(n)} (limit {k(CTX_ORCH)}): {how}")
 
 
 def lines(f):
@@ -389,15 +393,20 @@ def guard():
     if hook.get("stop_hook_active") or os.environ.get("HERDR_ENV") != "1" or not p:
         return 0
     R = run_dir(p)
-    if not R.is_dir() or wait_alive(R) or alive(R / "handoff.pid"):
-        return 0  # not an orchestrator (normal sessions and workers stop here), or a wait or a handoff runs
+    if not R.is_dir() or alive(R / "handoff.pid"):
+        return 0  # not an orchestrator (normal sessions and workers stop here), or a handoff runs
+    c = ctx(hook.get("session_id"))
+    big = bool(c) and c[0] > CTX_ORCH  # too big: hand over, also when a wait runs or no work is open
     t, it = open_tickets(R), open_items(R)
-    if not t and not it:
+    if not big and (wait_alive(R) or (not t and not it)):
         return 0
     try:
         if not agents(p):
             return 0  # workers closed: the session is over
     except Exception:
+        return 0
+    if big:
+        print(json.dumps({"decision": "block", "reason": f"multi-agent-session: {ctx_msg(c[0])}"}))
         return 0
     what = ", ".join([f"{c} ({w})" for c, w in t.items()] + [f"item {i}" for i in it])
     print(json.dumps({"decision": "block", "reason": (
