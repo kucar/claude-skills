@@ -137,6 +137,12 @@ class MA(unittest.TestCase):
         self.assertTrue(out.startswith("NO-PROGRESS"), out)
         self.assertGreaterEqual(dt, QUIET - 0.2)
 
+    def test_stray_default(self):
+        env = {k: v for k, v in self.env.items() if k != "MA_STRAY"}
+        code = f"import runpy; print(runpy.run_path({str(MA_PY)!r})['STRAY'])"
+        out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(float(out), 2700)
+
     def test_stray_wins_a_tie_with_quiet(self):  # the defaults are equal (2700 s): STRAY-BG must still fire
         self.env["MA_STRAY"] = str(QUIET)
         self.agent("w2", "idle", "🟡 BG 1")

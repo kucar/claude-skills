@@ -1,6 +1,6 @@
 ---
 name: multi-agent-session
-description: Use when the user says "multi agent session" (or "multi-agent session"), optionally followed by a model (opus, sonnet, haiku or a full model ID). Makes this Claude the orchestrator of 3 worker agents in Herdr panes (default: the latest Opus); starts, resets or resumes them, and can add extra workers. Requires HERDR_ENV=1.
+description: Use when the user says "multi agent session" (or "multi-agent session"), optionally followed by a model (opus, sonnet, haiku or a full model ID). Makes this Claude the orchestrator of 3 worker agents in Herdr panes (default: the latest Sonnet); starts, resets or resumes them, and can add extra workers. Requires HERDR_ENV=1.
 ---
 
 # Multi-Agent Session
@@ -33,9 +33,9 @@ WS=(); test -f ~/.claude/worker-settings.json && WS=(--settings ~/.claude/worker
 - All workers use `M`. Never start a stronger model than `M` without asking the user.
 - **Model per role (tursu-studios MDR-79).** Workers build and test: Sonnet, advisor off (`~/.claude/worker-settings.json` sets
   `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`; only a separate session can turn the advisor off, an Agent-tool subagent always keeps it).
-  Plans, plan reviews, code reviews and debug tickets never go to a worker. Plans, plan reviews, debug and reviews of big
-  tickets: you (Opus + Fable advisor) or an Agent-tool subagent with `model: opus`. A code review of a small ticket: a
-  separate Opus session with no advisor (see "Ticket flow").
+  Plans, plan reviews, code reviews and debug tickets never go to a worker. Plans, plan reviews and debug: you (Opus + Fable
+  advisor) or an Agent-tool subagent with `model: opus`. Code reviews are never yours: a big ticket gets an Agent-tool
+  subagent with `model: opus`, a small ticket a separate Opus session with no advisor (see "Ticket flow").
 
 ## Know what your workers can do
 
@@ -135,7 +135,7 @@ Later, start workers again as in "Start missing workers".
   a test or build: tursu-studios `tools/run/limit.sh <sec> <cmd>`, which stops the whole process group, never a bare
   `perl -e 'alarm ...'`, which leaves flutter_tester children running, tursu-studios T28);
   run only the tests for your change (the full suite runs once, in `land.py queue`); if you need a full suite before the
-  land, run it only as tursu-studios `python3 tools/land/suite.py <sec> <cmd>` (MDR-82: one suite at a time on this Mac);
+  land, run it only as `python3 <tursu-studios>/tools/land/suite.py <sec> <cmd>` (MDR-82: one suite at a time on this Mac);
   `land.py`, `verify.py` and `suite.py` take that lock and have their own time limit: no `limit.sh` or `perl alarm` around
   them (it would count the wait); `waits for the suite lock` means wait, not an error; no own sleep loop;
   waiting on hardware or the owner → write the report with `BLOCKED <what>` and end the turn; never wait on another worker
@@ -152,7 +152,8 @@ Later, start workers again as in "Start missing workers".
   `plan_review:` if big, `round:`; findings with `file:line`). The builder commits it unchanged.
   Big ticket: an Agent-tool subagent with `model: opus` (it has the advisor) writes the file. Small ticket: no advisor
   (tursu-studios MDR-79); give the brief and the diff on stdin, run it in the lane, and save the answer unchanged as the file
-  (no `~/.claude/worker-settings.json`: use the subagent):
+  (no `~/.claude/worker-settings.json`: use the subagent). The review brief says: the first line is `verdict:`, no preamble,
+  no code fence. Run it with the Bash tool, `run_in_background: true`; use the file only when the exit code is 0 (124 = time-out):
   `{ cat $R/review-<code>.md; git diff <base>..<tip>; } | <tursu-studios>/tools/run/limit.sh 1800 claude -p --model opus --settings ~/.claude/worker-settings.json --tools "Read,Grep,Glob" --strict-mcp-config > <review file>`.
   Round 2 and later (MDR-83): still a fresh reviewer, but give it the fix diff (last reviewed SHA to the new tip), the open
   findings and the last review file, not the full task. `build:` is the new tip and a PASS covers the whole lane: the file
@@ -173,7 +174,7 @@ Later, start workers again as in "Start missing workers".
   - `IDLE-NO-REPORT` — the turn ended without a report (a question in text, a stale brief): read and answer. A ticket
     that will get no report (you resend it under a new code, the worker is gone): `$MA drop <code>`, or it stays open.
   - `STRAY-BG` — idle with a background task for 45 min and no report: read the pane, stop the task or tell the owner.
-    A pane that shows `waits for the suite lock` is not stuck (also on `NO-PROGRESS`): do nothing, arm again.
+    A worker whose pane or background task output shows `waits for the suite lock` is not stuck (also on `NO-PROGRESS`): do nothing, arm again.
   - `OVERDUE` — an open item is due (below).
   - `NO-PROGRESS` — nothing changed for 45 min (hard limit 3 h): read the panes, act, arm again.
   An event wakes you once; the next wait does not repeat it. After each wake: act, then arm `$MA wait` again while work is
